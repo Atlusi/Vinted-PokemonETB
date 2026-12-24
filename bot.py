@@ -278,7 +278,7 @@ def open_vinted_session(wrapper: VintedWrapper | None = None) -> VintedWrapper:
                 wrapper = VintedWrapper(VINTED_BASE_URL)  # fetches a session itself
             else:
                 wrapper.refresh_session()
-            log.info("✅ Session Vinted prête")
+            log.info("Session Vinted prête")
             return wrapper
         # vinted-scraper 5.2.0 raises RuntimeError. Its main branch replaces it with
         # VintedError (PR #258, unreleased): check this line before upgrading.
@@ -339,31 +339,31 @@ def passes_filters(item: dict, min_price: float, max_price: float,
     """
     title   = item.get("title", "")
     price   = extract_price(item)
-    log.debug(f"   🔎 {price:.2f}€ — {title}")
+    log.debug(f"Annonce {price:.2f} € : {title}")
 
     # 1. "ETB" doit être dans le titre
     if not contains_word(title, "etb"):
-        log.debug(f"      ❌ Rejeté : ETB absent du titre")
+        log.debug("  rejetée : ETB absent du titre")
         return False
 
     # 2. Fourchette de prix
     if not (min_price <= price <= max_price):
-        log.debug(f"      ❌ Rejeté : prix {price:.2f}€ hors fourchette [{min_price}€-{max_price}€]")
+        log.debug(f"  rejetée : prix {price:.2f} € hors fourchette [{min_price} €, {max_price} €]")
         return False
 
     # 3. Au moins un mot-clé obligatoire doit être dans le titre
     if required_keywords:
         if not any(contains_word(title, kw) for kw in required_keywords):
-            log.debug(f"      ❌ Rejeté : aucun mot-clé obligatoire trouvé {required_keywords}")
+            log.debug(f"  rejetée : aucun mot-clé obligatoire trouvé {required_keywords}")
             return False
 
     # 4. Aucun mot exclu dans le titre (langue étrangère / mauvais produit)
     for word in excluded_words:
         if contains_word(title, word):
-            log.debug(f"      ❌ Rejeté : mot exclu '{word}'")
+            log.debug(f"  rejetée : mot exclu '{word}'")
             return False
 
-    log.debug(f"      ✅ Passe tous les filtres !")
+    log.debug("  acceptée : passe tous les filtres")
     return True
 
 # ─── Envoi Discord ──────────────────────────────────────────────────────────
@@ -414,7 +414,7 @@ def send_discord_alert(item: dict, webhook_url: str, good_price: float | None = 
             continue
 
         if resp.is_success:  # 2xx
-            log.info(f"✅ Alerte envoyée : {title} — {price:.2f} €")
+            log.info(f"Alerte envoyée : {title} ({price:.2f} €)")
             return True
 
         log.error(f"Erreur webhook Discord : HTTP {resp.status_code}")
@@ -455,7 +455,7 @@ def main():
             max_price   = search["max_price"]
             webhook_url = search["webhook_url"]
 
-            log.debug(f"🔍 Scan : {keyword} ({min_price}€ – {max_price}€)")
+            log.debug(f"Scan : {keyword} ({min_price} € à {max_price} €)")
             items = fetch_items(wrapper, keyword, min_price, max_price)
 
             new_count = 0
@@ -482,12 +482,12 @@ def main():
                     new_count += 1
                 time.sleep(1)  # petit délai entre les envois
 
-            log.info(f"🔍 {keyword} : {len(items)} annonces récupérées, {new_count} alertes envoyées")
+            log.info(f"{keyword} : {len(items)} annonces récupérées, {new_count} alertes envoyées")
             time.sleep(random.uniform(3, 8))  # délai aléatoire entre chaque recherche
 
         jitter = random.uniform(-15, 15)
         pause = max(MIN_SCAN_INTERVAL, config["scan_interval"] + jitter)
-        log.debug(f"⏳ Pause de {pause:.0f}s...\n")
+        log.debug(f"Pause de {pause:.0f} s")
         time.sleep(pause)
 
 # ─── Démarrage et arrêt ─────────────────────────────────────────────────────
