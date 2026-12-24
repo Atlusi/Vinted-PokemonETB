@@ -30,6 +30,7 @@ log = logging.getLogger(__name__)
 CONFIG_FILE  = Path("config.json")
 DB_FILE      = Path("seen.db")
 SCAN_INTERVAL = 67  # secondes entre chaque scan
+DISCORD_MAX_ATTEMPTS = 3  # 1 envoi + 2 nouveaux essais si Discord répond 429
 
 # Mots à exclure dans le titre (langue / type de produit)
 EXCLUDED_WORDS = [
@@ -166,8 +167,8 @@ def passes_filters(item: dict, min_price: float, max_price: float, required_keyw
     return True
 
 # ─── Envoi Discord ──────────────────────────────────────────────────────────
-def send_discord_alert(item: dict, webhook_url: str):
-    """Envoie un embed Discord pour l'annonce."""
+def send_discord_alert(item: dict, webhook_url: str) -> bool:
+    """Send a Discord embed for the listing. Return True only if Discord accepted it."""
     title    = item.get("title", "Sans titre")
     price    = extract_price(item)
     url      = item.get("url", "")
@@ -199,12 +200,37 @@ def send_discord_alert(item: dict, webhook_url: str):
 
     payload = {"embeds": [embed]}
 
+    # Never log the exception text or the URL: both contain the webhook token.
+    for attempt in range(1, DISCORD_MAX_ATTEMPTS + 1):
+        try:
+            resp = requests.post(webhook_url, json=payload, timeout=10)
+        except requests.RequestException as e:
+            log.error(f"Erreur réseau webhook Discord ({type(e).__name__})")
+            return False
+
+        if resp.status_code == 429:
+            wait = discord_retry_after(resp)
+            log.warning(f"Discord rate limit (429), nouvel essai dans {wait:.1f}s "
+                        f"({attempt}/{DISCORD_MAX_ATTEMPTS})")
+            time.sleep(wait)
+            continue
+
+        if resp.ok:
+            log.info(f"✅ Alerte envoyée : {title} — {price:.2f} €")
+            return True
+
+        log.error(f"Erreur webhook Discord : HTTP {resp.status_code}")
+        return False
+
+    log.error("Discord rate limit persistant, alerte reportée au prochain scan")
+    return False
+
+def discord_retry_after(resp) -> float:
+    """Seconds to wait from a Discord 429 body ({"retry_after": 1.5, ...}), capped at 60."""
     try:
-        resp = requests.post(webhook_url, json=payload, timeout=10)
-        resp.raise_for_status()
-        log.info(f"✅ Alerte envoyée : {title} — {price:.2f} €")
-    except Exception as e:
-        log.error(f"Erreur webhook Discord : {e}")
+        return min(float(resp.json()["retry_after"]), 60.0)
+    except (ValueError, KeyError, TypeError):
+        return 5.0  # body is not Discord JSON (e.g. Cloudflare page)
 
 # ─── Boucle principale --------------------------------------------
 def main():
@@ -247,12 +273,15 @@ def main():
                 if not item_id or is_already_seen(item_id):
                     continue
 
-                mark_as_seen(item_id)  # on marque avant d'envoyer pour éviter les doublons
+                if not passes_filters(item, min_price, max_price, required_keywords):
+                    mark_as_seen(item_id)
+                    continue
 
-                if passes_filters(item, min_price, max_price, required_keywords):
-                    send_discord_alert(item, webhook_url)
+                # Record only after a successful send: a failed alert is retried next scan.
+                if send_discord_alert(item, webhook_url):
+                    mark_as_seen(item_id)
                     new_count += 1
-                    time.sleep(1)  # petit délai entre les envois
+                time.sleep(1)  # petit délai entre les envois
 
             log.info(f"   → {len(items)} annonces récupérées, {new_count} alertes envoyées")
             time.sleep(random.uniform(3, 8))  # délai aléatoire entre chaque recherche
