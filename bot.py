@@ -31,6 +31,9 @@ CONFIG_FILE  = Path("config.json")
 DB_FILE      = Path("seen.db")
 SCAN_INTERVAL = 67  # secondes entre chaque scan
 DISCORD_MAX_ATTEMPTS = 3  # 1 envoi + 2 nouveaux essais si Discord répond 429
+SESSION_BACKOFF_START = 60       # seconds; doubles after each failed session attempt
+SESSION_BACKOFF_MAX = 30 * 60    # never wait more than 30 minutes between attempts
+SESSION_REFRESH_CYCLES = 5       # proactive session refresh every N scan cycles
 
 # Mots à exclure dans le titre (langue / type de produit)
 EXCLUDED_WORDS = [
@@ -94,14 +97,28 @@ def load_config() -> dict:
         return json.load(f)
 
 # ─── Session Vinted ─────────────────────────────────────────────────────────
-def get_vinted_wrapper() -> VintedWrapper:
+def open_vinted_session(wrapper: VintedWrapper | None = None) -> VintedWrapper:
     """
-    Crée un wrapper vinted_scraper : gère cookies, CSRF token, anon_id et
-    renouvellement de session automatiquement (voir VINTED_BASE_URL).
+    Create the vinted_scraper wrapper (wrapper=None) or refresh its session.
+
+    vinted_scraper raises RuntimeError when Vinted refuses the session (e.g.
+    HTTP 403 from the anti-bot protection). Instead of crashing (and being
+    restarted in a loop by launchd), wait 1, 2, 4... minutes, capped at
+    SESSION_BACKOFF_MAX, and try again. Blocks until a session is open.
     """
-    wrapper = VintedWrapper(VINTED_BASE_URL)
-    log.info("   ✅ Session Vinted créée (vinted_scraper)")
-    return wrapper
+    delay = SESSION_BACKOFF_START
+    while True:
+        try:
+            if wrapper is None:
+                wrapper = VintedWrapper(VINTED_BASE_URL)  # fetches a session itself
+            else:
+                wrapper.refresh_session()
+            log.info("✅ Session Vinted prête")
+            return wrapper
+        except RuntimeError as e:
+            log.warning(f"Session Vinted refusée ({e}). Nouvel essai dans {delay // 60} min")
+            time.sleep(delay)
+            delay = min(delay * 2, SESSION_BACKOFF_MAX)
 
 # ─── Appel à l'API Vinted ───────────────────────────────────────────────────
 def fetch_items(wrapper: VintedWrapper, keyword: str, min_price: float, max_price: float) -> list:
@@ -237,20 +254,22 @@ def main():
     log.info("=== Vinted ETB Bot démarré ===")
     init_db()
     config  = load_config()
-    wrapper = get_vinted_wrapper()
     searches = config.get("searches", [])
 
     if not searches:
         log.error("Aucune recherche définie dans config.json !")
         return
 
+    wrapper = open_vinted_session()
+
     session_counter = 0
 
     while True:
-        # Renouvelle la session toutes les 5 minutes (5 cycles) pour éviter les 401/403
-        if session_counter % 5 == 0 and session_counter > 0:
-            wrapper.refresh_session()
-            log.info("🔄 Session Vinted renouvelée")
+        # Proactive refresh every SESSION_REFRESH_CYCLES cycles, to avoid 401/403.
+        # A cycle is not 60 s: it is the pause (52-82 s) plus every search (fetch +
+        # 3-8 s delay + 1 s per alert), so 5 cycles is about 6 min or more.
+        if session_counter % SESSION_REFRESH_CYCLES == 0 and session_counter > 0:
+            wrapper = open_vinted_session(wrapper)
         session_counter += 1
 
         for search in searches:
