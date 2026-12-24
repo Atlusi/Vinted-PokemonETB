@@ -11,6 +11,7 @@ import sqlite3
 import logging
 import random
 import re
+import signal
 import unicodedata
 import sys
 import httpx
@@ -495,9 +496,30 @@ def main():
         log.debug(f"⏳ Pause de {pause:.0f}s...\n")
         time.sleep(pause)
 
-if __name__ == "__main__":
+# ─── Démarrage et arrêt ─────────────────────────────────────────────────────
+class StopRequested(BaseException):
+    """
+    Raised by the SIGTERM handler to leave main() through the normal path.
+    BaseException, like KeyboardInterrupt, so that `except Exception` blocks
+    (e.g. in fetch_items) cannot swallow it.
+    """
+
+def _on_sigterm(signum, frame):
+    raise StopRequested
+
+def run():
+    """Entry point: logging, SIGTERM handling, then the main loop."""
     setup_logging(debug="--debug" in sys.argv)
+    # `launchctl unload` sends SIGTERM. Without a handler, Python dies at once
+    # without a log line; with it, the bot stops like Ctrl+C. An SQLite write in
+    # progress is rolled back by db(), so seen.db stays consistent.
+    signal.signal(signal.SIGTERM, _on_sigterm)
     try:
         main()
     except KeyboardInterrupt:
-        log.info("Bot arrêté manuellement.")
+        log.info("Bot arrêté manuellement (Ctrl+C).")
+    except StopRequested:
+        log.info("Bot arrêté proprement (SIGTERM, par exemple launchctl unload).")
+
+if __name__ == "__main__":
+    run()
