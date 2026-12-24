@@ -58,14 +58,16 @@ def setup_logging(debug: bool = False):
 # ─── Constantes ─────────────────────────────────────────────────────────────
 CONFIG_FILE  = Path("config.json")
 DB_FILE      = Path("seen.db")
-SCAN_INTERVAL = 67  # secondes entre chaque scan
+DEFAULT_SCAN_INTERVAL = 67  # seconds between scans, if config.json has no scan_interval
+MIN_SCAN_INTERVAL = 30      # stay polite with Vinted: never scan more often than this
 DISCORD_MAX_ATTEMPTS = 3  # 1 envoi + 2 nouveaux essais si Discord répond 429
 SESSION_BACKOFF_START = 60       # seconds; doubles after each failed session attempt
 SESSION_BACKOFF_MAX = 30 * 60    # never wait more than 30 minutes between attempts
 SESSION_REFRESH_CYCLES = 5       # proactive session refresh every N scan cycles
 
-# Mots à exclure dans le titre (langue / type de produit)
-EXCLUDED_WORDS = [
+# Default words that reject a listing (language / wrong product), used when
+# config.json has no "excluded_words" list.
+DEFAULT_EXCLUDED_WORDS = [
     # Langues étrangères
     # Matched as whole words (see contains_word): "jap" no longer catches "japon",
     # so the variants are listed explicitly.
@@ -166,13 +168,100 @@ def record_listing(keyword: str, item_id: str, price: float, alerted: bool):
         """, (keyword, item_id, price, int(alerted), now, now))
 
 # ─── Chargement de la config ────────────────────────────────────────────────
+WEBHOOK_PREFIXES = ("https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/")
+TOP_LEVEL_KEYS = {"searches", "scan_interval", "excluded_words"}
+SEARCH_KEYS = {"keyword", "required_keywords", "min_price", "max_price", "good_price", "webhook_url"}
+
+class ConfigError(Exception):
+    """config.json is invalid. `errors` lists every problem found, not only the first."""
+    def __init__(self, errors: list[str]):
+        super().__init__("\n".join(errors))
+        self.errors = errors
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)  # True is an int
+
+def _is_word_list(value) -> bool:
+    return isinstance(value, list) and all(isinstance(w, str) and w.strip() for w in value)
+
+def validate_config(raw) -> dict:
+    """
+    Check the content of config.json and fill in the defaults.
+    Raise ConfigError with every problem found. Messages never contain a
+    webhook URL: it holds a secret token.
+    """
+    if not isinstance(raw, dict):
+        raise ConfigError(["le fichier doit contenir un objet JSON { ... }"])
+    errors = []
+    if unknown := set(raw) - TOP_LEVEL_KEYS:
+        errors.append(f"clé(s) inconnue(s) : {sorted(unknown)}")
+
+    interval = raw.get("scan_interval", DEFAULT_SCAN_INTERVAL)
+    if not _is_number(interval) or interval < MIN_SCAN_INTERVAL:
+        errors.append(f"scan_interval doit être un nombre de secondes ≥ {MIN_SCAN_INTERVAL}")
+    excluded = raw.get("excluded_words", DEFAULT_EXCLUDED_WORDS)
+    if not _is_word_list(excluded):
+        errors.append("excluded_words doit être une liste de mots (textes non vides)")
+
+    searches = raw.get("searches")
+    if not isinstance(searches, list) or not searches:
+        errors.append("searches doit être une liste avec au moins une recherche")
+        searches = []
+    keywords = set()
+    for i, search in enumerate(searches, start=1):
+        if not isinstance(search, dict):
+            errors.append(f"recherche n°{i} : doit être un objet {{ ... }}")
+            continue
+        kw = search.get("keyword")
+        where = f"recherche n°{i} ({kw})" if isinstance(kw, str) else f"recherche n°{i}"
+        if unknown := set(search) - SEARCH_KEYS:
+            errors.append(f"{where} : clé(s) inconnue(s) {sorted(unknown)}")
+        if not isinstance(kw, str) or not kw.strip():
+            errors.append(f"{where} : keyword manquant (texte de recherche)")
+        elif kw in keywords:
+            # seen.db keys listings by keyword: two searches cannot share one.
+            errors.append(f"{where} : keyword déjà utilisé par une autre recherche")
+        keywords.add(kw)
+        if not _is_word_list(search.get("required_keywords", [])):
+            errors.append(f"{where} : required_keywords doit être une liste de mots")
+
+        mn, mx, good = search.get("min_price"), search.get("max_price"), search.get("good_price")
+        for name, value in (("min_price", mn), ("max_price", mx)):
+            if not _is_number(value) or value < 0:
+                errors.append(f"{where} : {name} obligatoire, nombre ≥ 0 (en euros)")
+        prices_ok = _is_number(mn) and _is_number(mx)
+        if prices_ok and mn > mx:
+            errors.append(f"{where} : min_price ({mn}) est plus grand que max_price ({mx})")
+        if good is not None and not (_is_number(good) and prices_ok and mn <= good <= mx):
+            errors.append(f"{where} : good_price doit être un nombre entre min_price et max_price")
+
+        url = search.get("webhook_url")
+        if not isinstance(url, str) or not url.startswith(WEBHOOK_PREFIXES) or "..." in url:
+            errors.append(f"{where} : webhook_url manquant ou invalide "
+                          f"(doit commencer par {WEBHOOK_PREFIXES[0]})")
+    if errors:
+        raise ConfigError(errors)
+
+    return {
+        "scan_interval": interval,
+        "excluded_words": excluded,
+        "searches": [{"required_keywords": [], "good_price": None, **s} for s in searches],
+    }
+
 def load_config() -> dict:
-    """Charge et valide config.json."""
+    """Read and validate config.json. Exit with clear messages if it is invalid."""
     if not CONFIG_FILE.exists():
-        log.error("config.json introuvable ! Crée-le d'abord.")
+        log.error("config.json introuvable ! Copie config.example.json et remplis-le.")
         raise SystemExit(1)
-    with open(CONFIG_FILE, encoding="utf-8") as f:
-        return json.load(f)
+    try:
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            return validate_config(json.load(f))
+    except json.JSONDecodeError as e:
+        log.error(f"config.json n'est pas du JSON valide : {e}")  # line/column, no content
+    except ConfigError as e:
+        for error in e.errors:
+            log.error(f"config.json : {error}")
+    raise SystemExit(1)
 
 # ─── Session Vinted ─────────────────────────────────────────────────────────
 def open_vinted_session(wrapper: VintedWrapper | None = None) -> VintedWrapper:
@@ -242,7 +331,8 @@ def contains_word(text: str, phrase: str) -> bool:
     pattern = rf"\b{re.escape(normalize(phrase))}s?\b"
     return re.search(pattern, normalize(text)) is not None
 
-def passes_filters(item: dict, min_price: float, max_price: float, required_keywords: list = None) -> bool:
+def passes_filters(item: dict, min_price: float, max_price: float,
+                   required_keywords: list[str], excluded_words: list[str]) -> bool:
     """
     Applique tous les filtres sur une annonce.
     Retourne True uniquement si l'annonce passe TOUS les filtres.
@@ -268,7 +358,7 @@ def passes_filters(item: dict, min_price: float, max_price: float, required_keyw
             return False
 
     # 4. Aucun mot exclu dans le titre (langue étrangère / mauvais produit)
-    for word in EXCLUDED_WORDS:
+    for word in excluded_words:
         if contains_word(title, word):
             log.debug(f"      ❌ Rejeté : mot exclu '{word}'")
             return False
@@ -277,7 +367,7 @@ def passes_filters(item: dict, min_price: float, max_price: float, required_keyw
     return True
 
 # ─── Envoi Discord ──────────────────────────────────────────────────────────
-def send_discord_alert(item: dict, webhook_url: str) -> bool:
+def send_discord_alert(item: dict, webhook_url: str, good_price: float | None = None) -> bool:
     """Send a Discord embed for the listing. Return True only if Discord accepted it."""
     title    = item.get("title", "Sans titre")
     price    = extract_price(item)
@@ -289,7 +379,8 @@ def send_discord_alert(item: dict, webhook_url: str) -> bool:
     city     = item.get("city") or "Localisation inconnue"
 
     # Couleur de l'embed selon le prix
-    color = 0x2ECC71 if price <= 55 else 0xE67E22  # vert ou orange
+    # Green at or below the search's good_price, orange otherwise (or if not set)
+    color = 0x2ECC71 if good_price is not None and price <= good_price else 0xE67E22
 
     embed = {
         "title":       f"🎴 {title}",
@@ -345,14 +436,9 @@ def discord_retry_after(resp) -> float:
 # ─── Boucle principale --------------------------------------------
 def main():
     log.info("=== Vinted ETB Bot démarré ===")
-    config  = load_config()
-    searches = config.get("searches", [])
-
-    if not searches:
-        log.error("Aucune recherche définie dans config.json !")
-        return
-
-    init_db([s.get("keyword", "") for s in searches])
+    config = load_config()  # exits with clear messages if config.json is invalid
+    searches = config["searches"]
+    init_db([s["keyword"] for s in searches])
 
     wrapper = open_vinted_session()
 
@@ -367,15 +453,10 @@ def main():
         session_counter += 1
 
         for search in searches:
-            keyword     = search.get("keyword", "")
-            min_price   = float(search.get("min_price", 30))
-            max_price   = float(search.get("max_price", 85))
-            webhook_url       = search.get("webhook_url", "")
-            required_keywords = search.get("required_keywords", [])
-
-            if not webhook_url or "..." in webhook_url:
-                log.warning(f"Webhook manquant ou non configuré pour : {keyword}")
-                continue
+            keyword     = search["keyword"]
+            min_price   = search["min_price"]
+            max_price   = search["max_price"]
+            webhook_url = search["webhook_url"]
 
             log.debug(f"🔍 Scan : {keyword} ({min_price}€ – {max_price}€)")
             items = fetch_items(wrapper, keyword, min_price, max_price)
@@ -392,13 +473,14 @@ def main():
                 if known and (known[0] or known[1] == price):
                     continue
 
-                if not passes_filters(item, min_price, max_price, required_keywords):
+                if not passes_filters(item, min_price, max_price,
+                                      search["required_keywords"], config["excluded_words"]):
                     record_listing(keyword, item_id, price, alerted=False)
                     continue
 
                 # Record as alerted only after a successful send: a failed alert is
                 # retried at the next scan.
-                if send_discord_alert(item, webhook_url):
+                if send_discord_alert(item, webhook_url, search["good_price"]):
                     record_listing(keyword, item_id, price, alerted=True)
                     new_count += 1
                 time.sleep(1)  # petit délai entre les envois
@@ -407,7 +489,7 @@ def main():
             time.sleep(random.uniform(3, 8))  # délai aléatoire entre chaque recherche
 
         jitter = random.uniform(-15, 15)
-        pause = max(30, SCAN_INTERVAL + jitter)
+        pause = max(MIN_SCAN_INTERVAL, config["scan_interval"] + jitter)
         log.debug(f"⏳ Pause de {pause:.0f}s...\n")
         time.sleep(pause)
 

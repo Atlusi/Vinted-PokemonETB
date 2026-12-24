@@ -1,10 +1,12 @@
 {
+  "scan_interval": 67,
   "searches": [
     {
       "keyword": "ETB pokemon 151",
       "required_keywords": ["pokemon 151"],
       "min_price": 100,
       "max_price": 200,
+      "good_price": 140,
       "webhook_url": "https://discord.com/api/webhooks/..."
     }
   ]

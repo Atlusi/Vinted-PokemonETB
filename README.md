@@ -27,14 +27,26 @@ Copie le fichier d'exemple puis édite-le :
 cp config.example.json config.json
 ```
 
-`config.json` contient une liste `searches`, chaque entrée définit :
+Réglages généraux (tous facultatifs) :
 
-| Champ                | Description                                                        |
-|-----------------------|---------------------------------------------------------------------|
-| `keyword`             | Texte de recherche envoyé à Vinted                                  |
-| `required_keywords`   | Liste de mots-clés dont au moins un doit apparaître dans le titre (mot entier, sans tenir compte des majuscules ni des accents : `pokemon` trouve aussi « Pokémon ») |
-| `min_price` / `max_price` | Fourchette de prix en euros                                     |
-| `webhook_url`          | URL du webhook Discord qui recevra les alertes                     |
+| Champ            | Défaut | Description |
+|------------------|--------|-------------|
+| `scan_interval`  | `67`   | Secondes entre deux scans (minimum 30, avec ±15 s d'aléatoire) |
+| `excluded_words` | liste dans `bot.py` (`DEFAULT_EXCLUDED_WORDS`) | Mots qui font rejeter une annonce (langue étrangère, mauvais produit). Si tu la mets, elle **remplace** la liste par défaut. |
+
+`searches` : la liste des recherches (au moins une). Chaque recherche définit :
+
+| Champ               | Obligatoire | Description |
+|---------------------|-------------|-------------|
+| `keyword`           | oui | Texte de recherche envoyé à Vinted. Doit être unique : il identifie la recherche dans `seen.db`. |
+| `min_price` / `max_price` | oui | Fourchette de prix en euros (`min_price` ≤ `max_price`) |
+| `webhook_url`       | oui | URL du webhook Discord qui recevra les alertes |
+| `required_keywords` | non | Liste de mots-clés dont au moins un doit apparaître dans le titre (mot entier, sans tenir compte des majuscules ni des accents : `pokemon` trouve aussi « Pokémon ») |
+| `good_price`        | non | Prix jusqu'auquel l'alerte est verte (bonne affaire), au lieu d'orange. Entre `min_price` et `max_price`. |
+
+Au démarrage, le bot vérifie `config.json`. S'il y a un problème (champ manquant,
+mauvais type, clé mal orthographiée…), il s'arrête et écrit la liste des
+erreurs dans `bot_error.log`, sans jamais y recopier l'URL d'un webhook.
 
 `config.json` est ignoré par git (`.gitignore`) car il contient des URLs de
 webhook réelles — ne le commite jamais.
@@ -86,9 +98,9 @@ tail -f bot_error.log  # avertissements et erreurs seulement (WARNING et plus)
 
 | Ce que tu veux changer                  | Où                                      |
 |-------------------------------------------|-------------------------------------------|
-| Recherches, prix, mots-clés, webhooks     | `config.json`                             |
-| Mots exclus des titres (langue, produit)  | `EXCLUDED_WORDS` dans `bot.py`            |
-| Intervalle entre deux scans               | `SCAN_INTERVAL` dans `bot.py` (secondes)  |
+| Recherches, prix, mots-clés, webhooks     | `searches` dans `config.json`             |
+| Mots exclus des titres (langue, produit)  | `excluded_words` dans `config.json`       |
+| Intervalle entre deux scans               | `scan_interval` dans `config.json` (secondes) |
 
 ## Questions fréquentes
 
