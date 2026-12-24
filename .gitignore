@@ -1,10 +1,32 @@
-venv/
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+venv/
+.venv/
+*.egg-info/
+build/
+dist/
 
-# logs & runtime data
-*.log
-seen.db
+# Tooling caches (pytest, ruff, coverage)
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 
-# secrets (webhook URLs)
+# Secrets (real Discord webhook URLs)
 config.json
+.env
+
+# Runtime data and logs (real data, never commit)
+seen.db
+seen.db.bak
+*.db-journal
+*.db-wal
+*.db-shm
+*.log
+*.log.*
+
+# OS and editors
+.DS_Store
+.vscode/
+.idea/
