@@ -12,6 +12,7 @@ import logging
 import random
 import requests
 from vinted_scraper import VintedWrapper
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -57,35 +58,82 @@ ALLOWED_COUNTRIES = ["FR", "BE"]
 VINTED_BASE_URL = "https://www.vinted.fr"
 
 # ─── Base de données SQLite ─────────────────────────────────────────────────
-def init_db():
-    """Crée la table des annonces déjà vues si elle n'existe pas."""
-    conn = sqlite3.connect(DB_FILE)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS seen_items (
-            item_id   TEXT PRIMARY KEY,
-            seen_at   TEXT NOT NULL
-        )
-    """)
-    conn.commit()
-    conn.close()
+# Schema history (stored in PRAGMA user_version):
+#   0: seen_items(item_id, seen_at), one table shared by every search
+#   1: listings(search_keyword, item_id, ...), one row per (search, listing)
+SCHEMA_VERSION = 1
 
-def is_already_seen(item_id: str) -> bool:
-    """Retourne True si l'annonce a déjà été envoyée."""
+@contextmanager
+def db():
+    """Open seen.db; commit on success, roll back on error, always close."""
     conn = sqlite3.connect(DB_FILE)
-    cur = conn.execute("SELECT 1 FROM seen_items WHERE item_id = ?", (str(item_id),))
-    result = cur.fetchone() is not None
-    conn.close()
-    return result
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
-def mark_as_seen(item_id: str):
-    """Enregistre l'annonce pour ne plus la renvoyer."""
-    conn = sqlite3.connect(DB_FILE)
-    conn.execute(
-        "INSERT OR IGNORE INTO seen_items (item_id, seen_at) VALUES (?, ?)",
-        (str(item_id), datetime.now(timezone.utc).isoformat())
-    )
-    conn.commit()
-    conn.close()
+def init_db(keywords: list[str]):
+    """Create the schema, or migrate an existing seen.db to SCHEMA_VERSION."""
+    with db() as conn:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version >= SCHEMA_VERSION:
+            return
+        has_v0 = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='seen_items'"
+        ).fetchone() is not None
+        if has_v0:
+            backup = DB_FILE.with_suffix(".db.bak")
+            with closing(sqlite3.connect(backup)) as dst:
+                conn.backup(dst)
+            log.info(f"Sauvegarde de la base avant migration : {backup}")
+
+        conn.execute("BEGIN")  # explicit: makes the CREATE/ALTER part of the transaction
+        conn.execute("""
+            CREATE TABLE listings (
+                search_keyword TEXT    NOT NULL,
+                item_id        TEXT    NOT NULL,
+                last_price     REAL,
+                alerted        INTEGER NOT NULL DEFAULT 0,
+                first_seen     TEXT    NOT NULL,
+                last_seen      TEXT    NOT NULL,
+                PRIMARY KEY (search_keyword, item_id)
+            )
+        """)
+        if has_v0:
+            # v0 did not record whether an alert was sent or the price. Mark every
+            # old listing as alerted for every current search, so nothing is re-sent.
+            for keyword in set(keywords):
+                conn.execute("""
+                    INSERT INTO listings
+                    SELECT ?, item_id, NULL, 1, seen_at, seen_at FROM seen_items
+                """, (keyword,))
+            conn.execute("ALTER TABLE seen_items RENAME TO seen_items_v0")
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    if has_v0:
+        log.info(f"Base migrée vers la version {SCHEMA_VERSION}")
+
+def get_listing(keyword: str, item_id: str) -> tuple[bool, float | None] | None:
+    """Return (alerted, last_price) for this search and listing, or None if never seen."""
+    with db() as conn:
+        row = conn.execute(
+            "SELECT alerted, last_price FROM listings WHERE search_keyword = ? AND item_id = ?",
+            (keyword, item_id),
+        ).fetchone()
+    return (bool(row[0]), row[1]) if row else None
+
+def record_listing(keyword: str, item_id: str, price: float, alerted: bool):
+    """Insert or update a listing. Once alerted, a listing stays alerted."""
+    now = datetime.now(timezone.utc).isoformat()
+    with db() as conn:
+        conn.execute("""
+            INSERT INTO listings (search_keyword, item_id, last_price, alerted, first_seen, last_seen)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (search_keyword, item_id) DO UPDATE SET
+                last_price = excluded.last_price,
+                last_seen  = excluded.last_seen,
+                alerted    = MAX(alerted, excluded.alerted)
+        """, (keyword, item_id, price, int(alerted), now, now))
 
 # ─── Chargement de la config ────────────────────────────────────────────────
 def load_config() -> dict:
@@ -252,13 +300,14 @@ def discord_retry_after(resp) -> float:
 # ─── Boucle principale --------------------------------------------
 def main():
     log.info("=== Vinted ETB Bot démarré ===")
-    init_db()
     config  = load_config()
     searches = config.get("searches", [])
 
     if not searches:
         log.error("Aucune recherche définie dans config.json !")
         return
+
+    init_db([s.get("keyword", "") for s in searches])
 
     wrapper = open_vinted_session()
 
@@ -289,16 +338,23 @@ def main():
             new_count = 0
             for item in items:
                 item_id = str(item.get("id", ""))
-                if not item_id or is_already_seen(item_id):
+                if not item_id:
+                    continue
+                price = extract_price(item)
+                known = get_listing(keyword, item_id)
+                # Skip listings already alerted, and rejected ones whose price has not
+                # changed. A rejected listing is checked again when its price changes.
+                if known and (known[0] or known[1] == price):
                     continue
 
                 if not passes_filters(item, min_price, max_price, required_keywords):
-                    mark_as_seen(item_id)
+                    record_listing(keyword, item_id, price, alerted=False)
                     continue
 
-                # Record only after a successful send: a failed alert is retried next scan.
+                # Record as alerted only after a successful send: a failed alert is
+                # retried at the next scan.
                 if send_discord_alert(item, webhook_url):
-                    mark_as_seen(item_id)
+                    record_listing(keyword, item_id, price, alerted=True)
                     new_count += 1
                 time.sleep(1)  # petit délai entre les envois
 
