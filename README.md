@@ -114,14 +114,16 @@ Copie `config.example.json` vers `config.json` et remplis tes webhooks
 
 **Toutes les recherches renvoient une erreur HTTP 404**
 Vinted a changé son API publique. Le bot passe par la librairie
-`vinted_scraper`, qui suit ces changements ; vérifie qu'une nouvelle
-version est disponible (`pip install -U vinted-scraper`) avant de rouvrir
-un correctif.
+`vinted_scraper`, qui suit ces changements. Les versions sont épinglées dans
+`requirements.txt` : regarde si une nouvelle version de `vinted-scraper` existe
+(et lis ses notes de version), change le numéro dans `requirements.txt`, puis
+relance `pip install -r requirements.txt`.
 
-**Erreurs HTTP 401 / 403 répétées**
-La session Vinted a expiré ou une protection anti-bot bloque temporairement
-les requêtes. Le bot renouvelle sa session automatiquement toutes les 5
-itérations ; si le blocage persiste, attends quelques minutes avant de relancer.
+**`Session Vinted refusée (... 403 ...)` dans `bot_error.log`**
+La protection anti-bot de Vinted (Cloudflare) refuse la requête. Le bot ne
+plante pas : il réessaie après 1, 2, 4… minutes (30 minutes au maximum).
+Il ne cherche volontairement pas à contourner cette protection. Si le blocage
+dure, regarde les issues de [vinted_scraper](https://github.com/Giglium/vinted_scraper/issues).
 
 **Aucune alerte n'arrive sur Discord alors que le bot tourne**
 Vérifie dans `config.json` que `webhook_url` est bien rempli (pas de `...`

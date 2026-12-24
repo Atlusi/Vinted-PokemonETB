@@ -13,7 +13,7 @@ import random
 import re
 import unicodedata
 import sys
-import requests
+import httpx
 from vinted_scraper import VintedWrapper
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -282,6 +282,8 @@ def open_vinted_session(wrapper: VintedWrapper | None = None) -> VintedWrapper:
                 wrapper.refresh_session()
             log.info("✅ Session Vinted prête")
             return wrapper
+        # vinted-scraper 5.2.0 raises RuntimeError. Its main branch replaces it with
+        # VintedError (PR #258, unreleased): check this line before upgrading.
         except RuntimeError as e:
             log.warning(f"Session Vinted refusée ({e}). Nouvel essai dans {delay // 60} min")
             time.sleep(delay)
@@ -404,8 +406,8 @@ def send_discord_alert(item: dict, webhook_url: str, good_price: float | None = 
     # Never log the exception text or the URL: both contain the webhook token.
     for attempt in range(1, DISCORD_MAX_ATTEMPTS + 1):
         try:
-            resp = requests.post(webhook_url, json=payload, timeout=10)
-        except requests.RequestException as e:
+            resp = httpx.post(webhook_url, json=payload, timeout=10)
+        except httpx.HTTPError as e:  # network error, timeout...
             log.error(f"Erreur réseau webhook Discord ({type(e).__name__})")
             return False
 
@@ -416,7 +418,7 @@ def send_discord_alert(item: dict, webhook_url: str, good_price: float | None = 
             time.sleep(wait)
             continue
 
-        if resp.ok:
+        if resp.is_success:  # 2xx
             log.info(f"✅ Alerte envoyée : {title} — {price:.2f} €")
             return True
 
