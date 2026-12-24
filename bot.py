@@ -1,6 +1,8 @@
 """
-Vinted ETB Bot — Surveillance d'annonces Pokémon
-Tourne en local sur macOS, envoie des alertes Discord via webhook.
+Vinted ETB Bot: watches Vinted for Pokémon Elite Trainer Box listings.
+
+Runs locally on macOS (launchd) and sends a Discord webhook alert for each
+new listing that matches a search defined in config.json.
 """
 
 import time
@@ -90,12 +92,7 @@ def load_config() -> dict:
     with open(CONFIG_FILE, encoding="utf-8") as f:
         return json.load(f)
 
-# ─── Récupération des cookies Vinted ────────────────────────────────────────
-def debug_item_structure(item: dict):
-    """Affiche la structure pays d'une annonce pour débugger (désactiver après)."""
-    user = item.get("user", {})
-    log.info(f"      [DEBUG pays] user.country_iso_code={user.get('country_iso_code')} | user.country={user.get('country')} | item.country_iso_code={item.get('country_iso_code')}")
-
+# ─── Session Vinted ─────────────────────────────────────────────────────────
 def get_vinted_wrapper() -> VintedWrapper:
     """
     Crée un wrapper vinted_scraper : gère cookies, CSRF token, anon_id et
