@@ -1,141 +1,189 @@
 # Vinted ETB Bot
 
-Surveille Vinted pour des annonces de coffrets Pokémon (ETB) selon des mots-clés,
-fourchettes de prix et filtres définis dans `config.json`, et envoie une alerte
-Discord (webhook) pour chaque nouvelle annonce correspondante.
+**English summary.** A personal Python bot that watches Vinted for Pokémon Elite
+Trainer Box listings and posts a Discord alert for each new match. It filters
+titles by whole words (case- and accent-insensitive), keeps per-search state in
+SQLite with a versioned schema migration, retries Discord rate limits, backs off
+exponentially when Vinted refuses a session, and runs as a macOS launchd service
+with rotating logs. As of December 2026, Vinted serves a Cloudflare challenge
+to non-browser clients. The bot deliberately does not try to bypass it, so it no
+longer receives results (see [Limites connues](#limites-connues)). The rest of
+this document is in French.
+
+## État du projet
+
+En décembre 2026, Vinted répond `403` (challenge Cloudflare) à toute requête
+qui ne vient pas d'un vrai navigateur, et le bot ne reçoit plus d'annonces.
+Le bot ne contourne pas cette protection : il le signale dans ses logs et
+réessaie de plus en plus rarement. Le projet n'est plus développé activement.
+
+Projet personnel et éducatif. Interroger Vinted de façon automatisée peut être
+contraire à ses conditions d'utilisation.
+
+## Fonctionnement
+
+```
+Vinted : recherche par mot-clé et fourchette de prix (librairie vinted_scraper)
+   │
+   ▼
+Filtres : "ETB" dans le titre, prix, mots-clés obligatoires, mots exclus
+   │
+   ▼
+SQLite (seen.db) : annonces déjà vues, dernier prix, alerte envoyée ou non
+   │
+   ▼
+Discord : une alerte (webhook) par nouvelle annonce qui passe les filtres
+```
+
+- Chaque recherche de `config.json` est scannée environ une fois par minute,
+  les unes après les autres, avec quelques secondes d'aléatoire entre deux
+  requêtes.
+- Une annonce n'est marquée comme alertée qu'une fois que Discord a accepté le
+  message. Si l'envoi échoue, elle est renvoyée au scan suivant.
+- Une annonce rejetée est réévaluée si son prix change. Une baisse de prix dans
+  la fourchette déclenche donc une alerte.
 
 ## Prérequis
 
-- Python 3.11+
-- Un webhook Discord par recherche que tu veux suivre
+- macOS (pour le service launchd ; le bot lui-même tourne partout)
+- Python 3.11 ou plus récent (`python3 --version`)
+- Un webhook Discord par recherche
 
 ## Installation
 
 ```bash
-git clone <url-du-repo> vinted-bot
+git clone https://github.com/Atlusi/Vinted-PokemonETB.git vinted-bot
 cd vinted-bot
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-## Configuration
+Toutes les dépendances sont épinglées à une version exacte dans
+`requirements.txt`.
 
-Copie le fichier d'exemple puis édite-le :
+## Configuration
 
 ```bash
 cp config.example.json config.json
 ```
 
-Réglages généraux (tous facultatifs) :
+Réglages généraux (facultatifs) :
 
 | Champ            | Défaut | Description |
 |------------------|--------|-------------|
-| `scan_interval`  | `67`   | Secondes entre deux scans (minimum 30, avec ±15 s d'aléatoire) |
-| `excluded_words` | liste dans `bot.py` (`DEFAULT_EXCLUDED_WORDS`) | Mots qui font rejeter une annonce (langue étrangère, mauvais produit). Si tu la mets, elle **remplace** la liste par défaut. |
+| `scan_interval`  | `67`   | Secondes entre deux scans (minimum 30, ±15 s d'aléatoire) |
+| `excluded_words` | `DEFAULT_EXCLUDED_WORDS` dans `bot.py` | Mots qui font rejeter une annonce (langue étrangère, autre produit). Remplace la liste par défaut. |
 
-`searches` : la liste des recherches (au moins une). Chaque recherche définit :
+`searches` : liste des recherches (au moins une).
 
 | Champ               | Obligatoire | Description |
 |---------------------|-------------|-------------|
-| `keyword`           | oui | Texte de recherche envoyé à Vinted. Doit être unique : il identifie la recherche dans `seen.db`. |
-| `min_price` / `max_price` | oui | Fourchette de prix en euros (`min_price` ≤ `max_price`) |
-| `webhook_url`       | oui | URL du webhook Discord qui recevra les alertes |
-| `required_keywords` | non | Liste de mots-clés dont au moins un doit apparaître dans le titre (mot entier, sans tenir compte des majuscules ni des accents : `pokemon` trouve aussi « Pokémon ») |
-| `good_price`        | non | Prix jusqu'auquel l'alerte est verte (bonne affaire), au lieu d'orange. Entre `min_price` et `max_price`. |
+| `keyword`           | oui | Texte de recherche envoyé à Vinted. Unique : il identifie la recherche dans `seen.db`. |
+| `min_price`, `max_price` | oui | Fourchette de prix en euros |
+| `webhook_url`       | oui | URL du webhook Discord |
+| `required_keywords` | non | Au moins un de ces mots doit apparaître dans le titre |
+| `good_price`        | non | Prix jusqu'auquel l'alerte est verte plutôt qu'orange |
 
-Au démarrage, le bot vérifie `config.json`. S'il y a un problème (champ manquant,
-mauvais type, clé mal orthographiée…), il s'arrête et écrit la liste des
-erreurs dans `bot_error.log`, sans jamais y recopier l'URL d'un webhook.
+Les mots sont comparés en mots entiers, sans tenir compte des majuscules ni
+des accents : `pokemon` reconnaît « Pokémon », et `eng` ne rejette pas
+« rangement ». Un « s » final est accepté (`figurine` reconnaît « figurines »).
 
-`config.json` est ignoré par git (`.gitignore`) car il contient des URLs de
-webhook réelles — ne le commite jamais.
+Le bot valide `config.json` au démarrage. En cas d'erreur (champ manquant,
+mauvais type, clé inconnue), il s'arrête et liste toutes les erreurs dans
+`bot_error.log`, sans jamais y écrire d'URL de webhook.
+
+`config.json` contient des URLs de webhook : il est ignoré par Git et ne doit
+pas être commité.
 
 ## Lancer le bot
 
-### Manuellement
+Dans un terminal :
 
 ```bash
 source venv/bin/activate
-python3 bot.py
+python3 bot.py           # Ctrl+C pour arrêter
+python3 bot.py --debug   # affiche chaque annonce et la raison d'un rejet
 ```
 
-Arrêt : `Ctrl+C`.
+En arrière-plan avec launchd :
 
-### En arrière-plan (macOS, launchd)
-
-1. Ouvre `com.vintedbot.app.plist` et remplace toutes les occurrences de
-   `TON_NOM_UTILISATEUR` par ton nom d'utilisateur macOS (`whoami`).
-2. Copie le fichier et active le service :
+1. Dans `com.vintedbot.app.plist`, remplacer `TON_NOM_UTILISATEUR` par le nom
+   d'utilisateur macOS (`whoami`).
+2. Installer et démarrer le service :
 
 ```bash
 cp com.vintedbot.app.plist ~/Library/LaunchAgents/
 launchctl load ~/Library/LaunchAgents/com.vintedbot.app.plist
 ```
 
-Le bot redémarre automatiquement s'il plante et au reboot du Mac.
-
-Pour l'arrêter :
-
-```bash
-launchctl unload ~/Library/LaunchAgents/com.vintedbot.app.plist
-```
-
-Après une modification de `config.json`, redémarre le service (unload puis load).
+launchd démarre le bot à l'ouverture de session et le relance s'il s'arrête.
+Pour l'arrêter : `launchctl unload ~/Library/LaunchAgents/com.vintedbot.app.plist`.
+Le bot reçoit alors `SIGTERM` et s'arrête proprement. Après une modification
+de `config.json`, il faut redémarrer le service (`unload` puis `load`).
 
 ## Logs
 
-```bash
-tail -f bot.log        # activité normale (INFO et plus)
-tail -f bot_error.log  # avertissements et erreurs seulement (WARNING et plus)
-```
+| Fichier         | Contenu |
+|-----------------|---------|
+| `bot.log`       | Activité normale (niveau INFO et plus) |
+| `bot_error.log` | Avertissements et erreurs seulement (WARNING et plus) |
+| `launchd.log`   | Ce que Python ne peut pas loguer lui-même (crash au démarrage). Normalement vide. |
 
-- Chaque fichier tourne à 5 Mo, et 3 anciens fichiers sont gardés (`bot.log.1` à `bot.log.3`).
-- `launchd.log` ne reçoit que ce que Python ne peut pas loguer lui-même (un crash très précoce). Il reste normalement vide.
-- Pour voir le détail de chaque annonce scannée et la raison de son rejet, lance le bot à la main avec `python3 bot.py --debug`.
+`bot.log` et `bot_error.log` tournent à 5 Mo, et les 3 derniers fichiers sont
+conservés.
 
-## Personnaliser
+## Données
 
-| Ce que tu veux changer                  | Où                                      |
-|-------------------------------------------|-------------------------------------------|
-| Recherches, prix, mots-clés, webhooks     | `searches` dans `config.json`             |
-| Mots exclus des titres (langue, produit)  | `excluded_words` dans `config.json`       |
-| Intervalle entre deux scans               | `scan_interval` dans `config.json` (secondes) |
+`seen.db` (SQLite, ignoré par Git) contient une ligne par couple
+(recherche, annonce) : dernier prix vu, alerte envoyée ou non. Le schéma est
+versionné avec `PRAGMA user_version`. Au démarrage, une ancienne base est
+migrée automatiquement, dans une seule transaction, après une copie de
+sauvegarde dans `seen.db.bak`.
+
+## Limites connues
+
+- **Blocage Cloudflare.** En décembre 2026, la page d'accueil de Vinted renvoie
+  `403` avec `cf-mitigated: challenge` aux clients HTTP qui ne sont pas des
+  navigateurs, même depuis une connexion résidentielle. `vinted_scraper` ne
+  peut plus ouvrir de session, et le bot ne reçoit plus d'annonces. Les
+  contournements possibles (imitation de navigateur, navigateur automatisé,
+  proxies) ont été écartés volontairement. L'état du problème se suit dans les
+  issues de [vinted_scraper](https://github.com/Giglium/vinted_scraper/issues).
+- **Pas de filtre par pays.** Le modèle de données de `vinted_scraper`
+  n'expose pas de pays. La réponse brute de Vinted n'a pas pu être inspectée
+  avant le blocage, donc ce filtre n'a pas été implémenté.
+- **Pas de ville dans l'alerte.** Le modèle de `vinted_scraper` n'a pas de
+  champ ville, et l'ancienne version de l'alerte affichait toujours
+  « Localisation inconnue ». Le champ a été retiré.
+- **Baisses de prix.** Vinted filtre déjà par prix côté serveur et trie par
+  date. Une annonce dont le prix baisse n'est réévaluée que si elle réapparaît
+  dans les résultats.
+- **« ETB » doit être un mot séparé.** « ETB151 » n'est pas reconnu, ni
+  « Elite Trainer Box » ou « Coffret Dresseur d'Élite » écrits en entier.
 
 ## Questions fréquentes
 
-**Erreur `ModuleNotFoundError: No module named 'vinted_scraper'`**
-Le venv n'est pas activé, ou les dépendances ne sont pas installées :
+**`ModuleNotFoundError: No module named 'vinted_scraper'`**
+Le venv n'est pas activé ou les dépendances ne sont pas installées :
 `source venv/bin/activate && pip install -r requirements.txt`.
 
-**`config.json introuvable ! Crée-le d'abord.`**
-Copie `config.example.json` vers `config.json` et remplis tes webhooks
-(voir Configuration ci-dessus).
-
-**Toutes les recherches renvoient une erreur HTTP 404**
-Vinted a changé son API publique. Le bot passe par la librairie
-`vinted_scraper`, qui suit ces changements. Les versions sont épinglées dans
-`requirements.txt` : regarde si une nouvelle version de `vinted-scraper` existe
-(et lis ses notes de version), change le numéro dans `requirements.txt`, puis
-relance `pip install -r requirements.txt`.
+**`config.json introuvable`**
+Copier `config.example.json` vers `config.json` et le remplir.
 
 **`Session Vinted refusée (... 403 ...)` dans `bot_error.log`**
-La protection anti-bot de Vinted (Cloudflare) refuse la requête. Le bot ne
-plante pas : il réessaie après 1, 2, 4… minutes (30 minutes au maximum).
-Il ne cherche volontairement pas à contourner cette protection. Si le blocage
-dure, regarde les issues de [vinted_scraper](https://github.com/Giglium/vinted_scraper/issues).
+Voir [Limites connues](#limites-connues). Le bot réessaie après 1, 2, 4…
+minutes, jusqu'à 30 minutes entre deux essais.
 
-**Aucune alerte n'arrive sur Discord alors que le bot tourne**
-Vérifie dans `config.json` que `webhook_url` est bien rempli (pas de `...`
-dedans) et que l'URL est valide. Regarde `bot_error.log` pour un message
-`Erreur webhook Discord`.
+**Toutes les recherches renvoient une erreur 404**
+Vinted a changé son API. Vérifier si une nouvelle version de `vinted-scraper`
+existe, lire ses notes de version, mettre à jour le numéro dans
+`requirements.txt`, puis relancer `pip install -r requirements.txt`.
 
-**Le bot tourne mais aucune annonce ne passe les filtres**
-Arrête le service, puis lance `python3 bot.py --debug` dans un terminal :
-chaque annonce scannée s'affiche avec la raison de son rejet (`ETB absent
-du titre`, `prix hors fourchette`, `mot exclu`, `aucun mot-clé obligatoire
-trouvé`). Ajuste `config.json` en conséquence.
+**Aucune alerte n'arrive sur Discord**
+Vérifier `bot_error.log` : un message `Erreur webhook Discord : HTTP 404`
+indique un webhook supprimé ou une URL incorrecte.
 
-**Le bot s'arrête quand je ferme le Terminal**
-Utilise la version en arrière-plan (launchd), voir plus haut — sinon le
-processus se termine avec la session du Terminal.
+## Licence
+
+GPL-3.0, voir [LICENSE](LICENSE).
