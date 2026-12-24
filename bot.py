@@ -12,22 +12,48 @@ import logging
 import random
 import re
 import unicodedata
+import sys
 import requests
 from vinted_scraper import VintedWrapper
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 # ─── Configuration du logging ───────────────────────────────────────────────
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[
-        logging.FileHandler("bot.log"),   # sauvegarde dans un fichier
-        logging.StreamHandler()            # affiche aussi dans le terminal
-    ]
-)
-log = logging.getLogger(__name__)
+log = logging.getLogger("vinted_bot")
+
+LOG_MAX_BYTES = 5 * 1024 * 1024  # rotate each log file at 5 MB...
+LOG_BACKUP_COUNT = 3             # ...and keep 3 old files (bot.log.1 to bot.log.3)
+
+def setup_logging(debug: bool = False):
+    """
+    bot.log       : INFO and above (DEBUG too with --debug: one line per listing).
+    bot_error.log : WARNING and above only.
+    Console       : only when run by hand in a terminal. Under launchd, stderr is
+                    not a terminal, so no line is written twice.
+    """
+    def rotating(path: str) -> RotatingFileHandler:
+        return RotatingFileHandler(path, maxBytes=LOG_MAX_BYTES,
+                                   backupCount=LOG_BACKUP_COUNT, encoding="utf-8")
+
+    errors = rotating("bot_error.log")
+    errors.setLevel(logging.WARNING)
+    handlers = [rotating("bot.log"), errors]
+    if sys.stderr.isatty():
+        handlers.append(logging.StreamHandler())
+    logging.basicConfig(level=logging.INFO, handlers=handlers, force=True,
+                        format="%(asctime)s [%(levelname)s] %(message)s")
+    log.setLevel(logging.DEBUG if debug else logging.INFO)
+
+    # httpx/urllib3 log every request URL (the Discord one contains the webhook token),
+    # and vinted_scraper logs its cookies at DEBUG: keep them at WARNING / INFO.
+    for noisy in ("httpx", "httpcore", "urllib3"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+    # An uncaught exception goes to bot_error.log instead of being lost on stderr.
+    sys.excepthook = lambda *exc_info: log.critical("Erreur non gérée, arrêt du bot",
+                                                    exc_info=exc_info)
 
 # ─── Constantes ─────────────────────────────────────────────────────────────
 CONFIG_FILE  = Path("config.json")
@@ -223,31 +249,31 @@ def passes_filters(item: dict, min_price: float, max_price: float, required_keyw
     """
     title   = item.get("title", "")
     price   = extract_price(item)
-    log.info(f"   🔎 {price:.2f}€ — {title}")
+    log.debug(f"   🔎 {price:.2f}€ — {title}")
 
     # 1. "ETB" doit être dans le titre
     if not contains_word(title, "etb"):
-        log.info(f"      ❌ Rejeté : ETB absent du titre")
+        log.debug(f"      ❌ Rejeté : ETB absent du titre")
         return False
 
     # 2. Fourchette de prix
     if not (min_price <= price <= max_price):
-        log.info(f"      ❌ Rejeté : prix {price:.2f}€ hors fourchette [{min_price}€-{max_price}€]")
+        log.debug(f"      ❌ Rejeté : prix {price:.2f}€ hors fourchette [{min_price}€-{max_price}€]")
         return False
 
     # 3. Au moins un mot-clé obligatoire doit être dans le titre
     if required_keywords:
         if not any(contains_word(title, kw) for kw in required_keywords):
-            log.info(f"      ❌ Rejeté : aucun mot-clé obligatoire trouvé {required_keywords}")
+            log.debug(f"      ❌ Rejeté : aucun mot-clé obligatoire trouvé {required_keywords}")
             return False
 
     # 4. Aucun mot exclu dans le titre (langue étrangère / mauvais produit)
     for word in EXCLUDED_WORDS:
         if contains_word(title, word):
-            log.info(f"      ❌ Rejeté : mot exclu '{word}'")
+            log.debug(f"      ❌ Rejeté : mot exclu '{word}'")
             return False
 
-    log.info(f"      ✅ Passe tous les filtres !")
+    log.debug(f"      ✅ Passe tous les filtres !")
     return True
 
 # ─── Envoi Discord ──────────────────────────────────────────────────────────
@@ -351,7 +377,7 @@ def main():
                 log.warning(f"Webhook manquant ou non configuré pour : {keyword}")
                 continue
 
-            log.info(f"🔍 Scan : {keyword} ({min_price}€ – {max_price}€)")
+            log.debug(f"🔍 Scan : {keyword} ({min_price}€ – {max_price}€)")
             items = fetch_items(wrapper, keyword, min_price, max_price)
 
             new_count = 0
@@ -377,15 +403,16 @@ def main():
                     new_count += 1
                 time.sleep(1)  # petit délai entre les envois
 
-            log.info(f"   → {len(items)} annonces récupérées, {new_count} alertes envoyées")
+            log.info(f"🔍 {keyword} : {len(items)} annonces récupérées, {new_count} alertes envoyées")
             time.sleep(random.uniform(3, 8))  # délai aléatoire entre chaque recherche
 
         jitter = random.uniform(-15, 15)
         pause = max(30, SCAN_INTERVAL + jitter)
-        log.info(f"⏳ Pause de {pause:.0f}s...\n")
+        log.debug(f"⏳ Pause de {pause:.0f}s...\n")
         time.sleep(pause)
 
 if __name__ == "__main__":
+    setup_logging(debug="--debug" in sys.argv)
     try:
         main()
     except KeyboardInterrupt:

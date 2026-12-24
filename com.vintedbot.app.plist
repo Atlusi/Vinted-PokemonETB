@@ -24,10 +24,12 @@
     <key>RunAtLoad</key>
     <true/>
 
-    <!-- Logs de sortie -->
+    <!-- Le bot écrit lui-même bot.log et bot_error.log (avec rotation).
+         launchd.log ne reçoit que ce que Python ne peut pas loguer
+         (par exemple un crash avant le démarrage du logging). -->
     <key>StandardOutPath</key>
-    <string>/Users/TON_NOM_UTILISATEUR/vinted-bot/bot.log</string>
+    <string>/Users/TON_NOM_UTILISATEUR/vinted-bot/launchd.log</string>
     <key>StandardErrorPath</key>
-    <string>/Users/TON_NOM_UTILISATEUR/vinted-bot/bot_error.log</string>
+    <string>/Users/TON_NOM_UTILISATEUR/vinted-bot/launchd.log</string>
 </dict>
 </plist>

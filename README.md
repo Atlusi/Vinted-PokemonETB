@@ -74,9 +74,13 @@ Après une modification de `config.json`, redémarre le service (unload puis loa
 ## Logs
 
 ```bash
-tail -f bot.log        # logs normaux
-tail -f bot_error.log  # erreurs
+tail -f bot.log        # activité normale (INFO et plus)
+tail -f bot_error.log  # avertissements et erreurs seulement (WARNING et plus)
 ```
+
+- Chaque fichier tourne à 5 Mo, et 3 anciens fichiers sont gardés (`bot.log.1` à `bot.log.3`).
+- `launchd.log` ne reçoit que ce que Python ne peut pas loguer lui-même (un crash très précoce). Il reste normalement vide.
+- Pour voir le détail de chaque annonce scannée et la raison de son rejet, lance le bot à la main avec `python3 bot.py --debug`.
 
 ## Personnaliser
 
@@ -113,9 +117,10 @@ dedans) et que l'URL est valide. Regarde `bot_error.log` pour un message
 `Erreur webhook Discord`.
 
 **Le bot tourne mais aucune annonce ne passe les filtres**
-Regarde `bot.log` : chaque annonce scannée est loguée avec la raison de son
-rejet (`ETB absent du titre`, `prix hors fourchette`, `mot exclu`, `aucun
-mot-clé obligatoire trouvé`). Ajuste `config.json` en conséquence.
+Arrête le service, puis lance `python3 bot.py --debug` dans un terminal :
+chaque annonce scannée s'affiche avec la raison de son rejet (`ETB absent
+du titre`, `prix hors fourchette`, `mot exclu`, `aucun mot-clé obligatoire
+trouvé`). Ajuste `config.json` en conséquence.
 
 **Le bot s'arrête quand je ferme le Terminal**
 Utilise la version en arrière-plan (launchd), voir plus haut — sinon le
