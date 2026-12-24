@@ -81,9 +81,6 @@ DEFAULT_EXCLUDED_WORDS = [
     "sleeve", "classeur", "binder", "display", "bulk",
 ]
 
-# Pays autorisés (codes Vinted)
-ALLOWED_COUNTRIES = ["FR", "BE"]
-
 # Vinted a migré son site vers une nouvelle architecture (Next.js) en 09/2026 :
 # l'ancien endpoint "www.vinted.fr/api/v2/catalog/items" a été supprimé et
 # remplacé par "api.vinted.fr/svc-catalogue/items" (nouveaux headers/cookies
@@ -379,9 +376,7 @@ def send_discord_alert(item: dict, webhook_url: str, good_price: float | None = 
     user     = item.get("user", {})
     username = user.get("login", "Inconnu")
     user_url = f"https://www.vinted.fr/member/{user.get('id', '')}"
-    city     = item.get("city") or "Localisation inconnue"
 
-    # Couleur de l'embed selon le prix
     # Green at or below the search's good_price, orange otherwise (or if not set)
     color = 0x2ECC71 if good_price is not None and price <= good_price else 0xE67E22
 
@@ -391,7 +386,6 @@ def send_discord_alert(item: dict, webhook_url: str, good_price: float | None = 
         "color":       color,
         "fields": [
             {"name": "💰 Prix",       "value": f"**{price:.2f} €**",          "inline": True},
-            {"name": "📍 Ville",      "value": city,                           "inline": True},
             {"name": "👤 Vendeur",    "value": f"[{username}]({user_url})",   "inline": True},
         ],
         "footer":      {"text": "Vinted ETB Bot"},
