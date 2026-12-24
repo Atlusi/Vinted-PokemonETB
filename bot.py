@@ -10,6 +10,8 @@ import json
 import sqlite3
 import logging
 import random
+import re
+import unicodedata
 import requests
 from vinted_scraper import VintedWrapper
 from contextlib import closing, contextmanager
@@ -39,7 +41,9 @@ SESSION_REFRESH_CYCLES = 5       # proactive session refresh every N scan cycles
 # Mots à exclure dans le titre (langue / type de produit)
 EXCLUDED_WORDS = [
     # Langues étrangères
-    "jap", "japonais", "japonaise", "japanese",
+    # Matched as whole words (see contains_word): "jap" no longer catches "japon",
+    # so the variants are listed explicitly.
+    "jap", "japon", "japan", "japonais", "japonaise", "japanese",
     "english", "anglais", "eng",
     "ingles", "lote", "promocional", "espanol", "italiano",
     "thai", "korean",
@@ -197,17 +201,32 @@ def extract_price(item: dict) -> float:
     return float(raw)
 
 # ─── Filtres ────────────────────────────────────────────────────────────────
+def normalize(text: str) -> str:
+    """Lowercase, strip accents and collapse spaces: "  Pokémon  ETB" -> "pokemon etb"."""
+    decomposed = unicodedata.normalize("NFKD", text)  # "é" -> "e" + combining accent
+    without_accents = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return " ".join(without_accents.casefold().split())
+
+def contains_word(text: str, phrase: str) -> bool:
+    """
+    True if `phrase` appears in `text` as whole word(s), ignoring case and accents.
+    A trailing plural "s" is accepted: "figurine" also matches "figurines".
+    Substrings do not match: "eng" does not match "rangement" or "challenge".
+    """
+    pattern = rf"\b{re.escape(normalize(phrase))}s?\b"
+    return re.search(pattern, normalize(text)) is not None
+
 def passes_filters(item: dict, min_price: float, max_price: float, required_keywords: list = None) -> bool:
     """
     Applique tous les filtres sur une annonce.
     Retourne True uniquement si l'annonce passe TOUS les filtres.
     """
-    title   = item.get("title", "").lower()
+    title   = item.get("title", "")
     price   = extract_price(item)
     log.info(f"   🔎 {price:.2f}€ — {title}")
 
     # 1. "ETB" doit être dans le titre
-    if "etb" not in title:
+    if not contains_word(title, "etb"):
         log.info(f"      ❌ Rejeté : ETB absent du titre")
         return False
 
@@ -218,13 +237,13 @@ def passes_filters(item: dict, min_price: float, max_price: float, required_keyw
 
     # 3. Au moins un mot-clé obligatoire doit être dans le titre
     if required_keywords:
-        if not any(kw.lower() in title for kw in required_keywords):
+        if not any(contains_word(title, kw) for kw in required_keywords):
             log.info(f"      ❌ Rejeté : aucun mot-clé obligatoire trouvé {required_keywords}")
             return False
 
     # 4. Aucun mot exclu dans le titre (langue étrangère / mauvais produit)
     for word in EXCLUDED_WORDS:
-        if word in title:
+        if contains_word(title, word):
             log.info(f"      ❌ Rejeté : mot exclu '{word}'")
             return False
 

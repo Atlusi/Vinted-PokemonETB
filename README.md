@@ -32,7 +32,7 @@ cp config.example.json config.json
 | Champ                | Description                                                        |
 |-----------------------|---------------------------------------------------------------------|
 | `keyword`             | Texte de recherche envoyé à Vinted                                  |
-| `required_keywords`   | Liste de mots-clés dont au moins un doit apparaître dans le titre   |
+| `required_keywords`   | Liste de mots-clés dont au moins un doit apparaître dans le titre (mot entier, sans tenir compte des majuscules ni des accents : `pokemon` trouve aussi « Pokémon ») |
 | `min_price` / `max_price` | Fourchette de prix en euros                                     |
 | `webhook_url`          | URL du webhook Discord qui recevra les alertes                     |
 
